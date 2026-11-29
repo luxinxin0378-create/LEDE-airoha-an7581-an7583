@@ -70,18 +70,29 @@ jobs:
           [ -e files ] && mv files openwrt-files
           [ -e $CONFIG_FILE ] && cp $CONFIG_FILE .config
           make defconfig
-          make download -j8
-          find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec cp /dev/null {} \;
+          # 带重试下载源码包，避免个别源站慢导致整体卡死
+          for i in 1 2 3; do
+            make download -j$(nproc) || true
+            echo "== retry check $i =="
+            broken=$(find dl -type f -size -1024c | wc -l)
+            echo "broken files: $broken"
+            [ "$broken" -eq 0 ] && break
+            find dl -type f -size -1024c -delete
+          done
+          find dl -size -1024c -exec ls -l {} \; || true
 
       - name: Compile firmware
         id: compile
         continue-on-error: true
+        timeout-minutes: 240
         working-directory: /workdir/openwrt
         run: |
           echo -e "$(nproc) thread compile"
-          make -j$(nproc) || make -j1 V=s
-          echo "COMPILE_STATUS=success" >> $GITHUB_ENV
+          make -j$(nproc) || make -j1 V=s || true
+          ls -l bin/targets/*/*/*.bin bin/targets/*/*/*.itb 2>/dev/null || true
+          if ls bin/targets/*/*/*sysupgrade* >/dev/null 2>&1; then
+            echo "COMPILE_STATUS=success" >> $GITHUB_ENV
+          fi
 
       - name: SSH debug on failure
         if: failure() && inputs.ssh_debug == 'true'
