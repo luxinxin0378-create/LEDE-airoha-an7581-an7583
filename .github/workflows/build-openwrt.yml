@@ -7,15 +7,12 @@ on:
         description: '是否开启 SSH 调试 (true/false)'
         required: false
         default: 'false'
-  # schedule:
-  #   - cron: '0 20 * * 5'
 
 env:
   REPO_URL: https://github.com/coolsnowwolf/lede
   REPO_BRANCH: master
   CONFIG_FILE: .config
-  FEEDS_CONF: feeds.conf.default
-  UPLOAD_BIN_DIR: true
+  UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
   UPLOAD_RELEASE: true
   TZ: Asia/Shanghai
@@ -25,7 +22,16 @@ permissions:
 
 jobs:
   build:
+    name: build-${{ matrix.subtarget }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - subtarget: an7581
+            devices: Nokia XG-040G-MD, FiberHome HG5585F-CT/CU
+          - subtarget: an7583
+            devices: Nokia XG-040G-MF
 
     steps:
       - name: Checkout
@@ -52,17 +58,14 @@ jobs:
           sudo timedatectl set-timezone "$TZ"
           sudo mkdir -p /workdir
           sudo chown $USER:$GROUPS /workdir
-          echo "COMPILE_START_TIME=$(date +"%s")" >> $GITHUB_ENV
+          echo "COMPILE_START_TIME=$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
 
       - name: Clone LEDE source
         working-directory: /workdir
         run: |
           df -hT $PWD
           git clone --depth=1 $REPO_URL -b $REPO_BRANCH openwrt
-          cd openwrt
-          echo "============================="
-          git log -1
-          echo "============================="
+          cd openwrt && git log -1
 
       - name: Update & install feeds
         working-directory: /workdir/openwrt
@@ -70,26 +73,47 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Load custom config
+      - name: Load custom config (force single subtarget)
         working-directory: /workdir/openwrt
         run: |
-          # 仓库里的 .config 在 $GITHUB_WORKSPACE，必须显式拷贝，否则 defconfig 会退回默认 x86/64
           cp -f "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+
+          # 只保留当前矩阵的 subtarget，另一个显式关闭（OpenWrt 一次只能编一个 subtarget）
+          for st in an7581 an7583; do
+            if [ "$st" = "${{ matrix.subtarget }}" ]; then
+              sed -i "/^CONFIG_TARGET_airoha_${st}=/d" .config
+              sed -i "/^# CONFIG_TARGET_airoha_${st} is not set/d" .config
+              echo "CONFIG_TARGET_airoha_${st}=y" >> .config
+            else
+              sed -i "/^CONFIG_TARGET_airoha_${st}=/d" .config
+              sed -i "/^CONFIG_TARGET_airoha_${st}_DEVICE_/d" .config
+              echo "# CONFIG_TARGET_airoha_${st} is not set" >> .config
+            fi
+          done
+
           [ -d "$GITHUB_WORKSPACE/files" ] && cp -a "$GITHUB_WORKSPACE/files" ./files
           make defconfig
-          echo "===== 生效的 target ====="
-          grep -E "^CONFIG_TARGET_(airoha|BOARD|SUBTARGET)|^CONFIG_TARGET_airoha_an(7581|7583)" .config | sort
-          grep -E "DEVICE_" .config | sort
-          # 带重试下载源码包，避免个别源站慢导致整体卡死
+
+          echo "===== 生效配置校验 ====="
+          grep -E "^CONFIG_TARGET_BOARD=|^CONFIG_TARGET_SUBTARGET=|^CONFIG_TARGET_airoha_an" .config
+          grep -E "^CONFIG_TARGET_airoha_an.*_DEVICE_" .config
+          if ! grep -q "^CONFIG_TARGET_SUBTARGET=\"${{ matrix.subtarget }}\"" .config; then
+            echo "::error::subtarget 未生效，实际为: $(grep '^CONFIG_TARGET_SUBTARGET=' .config)"
+            exit 1
+          fi
+          if ! grep -q "^CONFIG_TARGET_airoha_${{ matrix.subtarget }}_DEVICE_" .config; then
+            echo "::error::没有选中任何设备"
+            exit 1
+          fi
+
+          # 预下载源码包，带重试
           for i in 1 2 3; do
             make download -j$(nproc) || true
-            echo "== retry check $i =="
             broken=$(find dl -type f -size -1024c | wc -l)
             echo "broken files: $broken"
             [ "$broken" -eq 0 ] && break
             find dl -type f -size -1024c -delete
           done
-          find dl -size -1024c -exec ls -l {} \; || true
 
       - name: Compile firmware
         id: compile
@@ -99,18 +123,15 @@ jobs:
         run: |
           echo -e "$(nproc) thread compile"
           set +e
-          # 并行编译，完整日志落盘，失败时只回看尾部
           make -j$(nproc) 2>&1 | tee /workdir/build.log
           RC=${PIPESTATUS[0]}
           if [ $RC -ne 0 ]; then
             echo "===== compile failed (rc=$RC), last 150 lines ====="
             tail -n 150 /workdir/build.log
-            echo "===== retry once with V=s (tail only) ====="
-            make -j$(nproc) V=s 2>&1 | tee /workdir/build2.log | tail -n 200
           fi
           set -e
-          ls -l bin/targets/*/*/*.bin bin/targets/*/*/*.itb 2>/dev/null || true
-          if ls bin/targets/*/*/*sysupgrade* >/dev/null 2>&1; then
+          ls -l bin/targets/*/*/ | head -40 || true
+          if ls bin/targets/airoha/${{ matrix.subtarget }}/*sysupgrade* >/dev/null 2>&1; then
             echo "COMPILE_STATUS=success" >> $GITHUB_ENV
           fi
 
@@ -123,27 +144,17 @@ jobs:
         if: always()
         run: df -hT
 
-      - name: Upload bin directory
-        uses: actions/upload-artifact@v4
-        if: env.UPLOAD_BIN_DIR == 'true'
-        with:
-          name: openwrt-bin
-          path: /workdir/openwrt/bin
-
       - name: Organize firmware files
         id: organize
         if: always() && env.UPLOAD_FIRMWARE == 'true'
         run: |
           mkdir -p /workdir/firmware
-          found=0
-          for d in /workdir/openwrt/bin/targets/*/*/; do
-            if ls "$d"*sysupgrade* >/dev/null 2>&1; then
-              cp -f "$d"*.bin "$d"*.itb "$d"*.fip "$d"*.manifest "$d"sha256sums "$d"profiles.json /workdir/firmware/ 2>/dev/null || true
-              found=1
-            fi
-          done
-          ls -lh /workdir/firmware | head -40
-          if [ "$found" = "1" ]; then
+          src=/workdir/openwrt/bin/targets/airoha/${{ matrix.subtarget }}
+          if [ -d "$src" ]; then
+            cp -f "$src"/*.bin "$src"/*.itb "$src"/*.fip "$src"/*.manifest "$src"/sha256sums "$src"/profiles.json /workdir/firmware/ 2>/dev/null || true
+          fi
+          ls -lh /workdir/firmware || true
+          if ls /workdir/firmware/*sysupgrade* >/dev/null 2>&1; then
             echo "FIRMWARE=/workdir/firmware" >> $GITHUB_ENV
             echo "status=success" >> $GITHUB_OUTPUT
           else
@@ -155,22 +166,21 @@ jobs:
         uses: actions/upload-artifact@v4
         if: steps.organize.outputs.status == 'success'
         with:
-          name: openwrt-firmware-an7581-an7583
+          name: firmware-airoha-${{ matrix.subtarget }}
           path: ${{ env.FIRMWARE }}
 
       - name: Upload firmware to release
-        id: release
         uses: softprops/action-gh-release@v2
         if: env.UPLOAD_RELEASE == 'true' && steps.organize.outputs.status == 'success' && env.COMPILE_STATUS == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: build_${{ env.COMPILE_START_TIME }}
-          release_name: LEDE airoha XG-040G-MD/MF build $(date +"%Y.%m.%d %H:%M")
+          tag_name: build_${{ env.COMPILE_START_TIME }}_${{ matrix.subtarget }}
+          name: LEDE airoha ${{ matrix.subtarget }} build (${{ env.COMPILE_START_TIME }})
           body: |
             LEDE (coolsnowwolf/lede @ ${{ env.REPO_BRANCH }})
-            Target: airoha an7581 + an7583
-            Devices: Nokia Bell XG-040G-MD, Nokia XG-040G-MF, FiberHome HG5585F-CT, FiberHome HG5585F-CU
+            Target: airoha / ${{ matrix.subtarget }}
+            Devices: ${{ matrix.devices }}
           draft: false
           prerelease: false
           files: ${{ env.FIRMWARE }}/*
