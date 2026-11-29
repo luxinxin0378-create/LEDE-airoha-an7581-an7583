@@ -73,9 +73,13 @@ jobs:
       - name: Load custom config
         working-directory: /workdir/openwrt
         run: |
-          [ -e files ] && mv files openwrt-files
-          [ -e $CONFIG_FILE ] && cp $CONFIG_FILE .config
+          # 仓库里的 .config 在 $GITHUB_WORKSPACE，必须显式拷贝，否则 defconfig 会退回默认 x86/64
+          cp -f "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+          [ -d "$GITHUB_WORKSPACE/files" ] && cp -a "$GITHUB_WORKSPACE/files" ./files
           make defconfig
+          echo "===== 生效的 target ====="
+          grep -E "^CONFIG_TARGET_(airoha|BOARD|SUBTARGET)|^CONFIG_TARGET_airoha_an(7581|7583)" .config | sort
+          grep -E "DEVICE_" .config | sort
           # 带重试下载源码包，避免个别源站慢导致整体卡死
           for i in 1 2 3; do
             make download -j$(nproc) || true
