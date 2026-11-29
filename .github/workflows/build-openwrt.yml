@@ -20,6 +20,9 @@ env:
   UPLOAD_RELEASE: true
   TZ: Asia/Shanghai
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -127,10 +130,17 @@ jobs:
         id: organize
         if: always() && env.UPLOAD_FIRMWARE == 'true'
         run: |
-          if ls /workdir/openwrt/bin/targets/*/*/*sysupgrade* >/dev/null 2>&1; then
-            cd /workdir/openwrt/bin/targets/*/*
-            rm -rf packages
-            echo "FIRMWARE=$PWD" >> $GITHUB_ENV
+          mkdir -p /workdir/firmware
+          found=0
+          for d in /workdir/openwrt/bin/targets/*/*/; do
+            if ls "$d"*sysupgrade* >/dev/null 2>&1; then
+              cp -f "$d"*.bin "$d"*.itb "$d"*.fip "$d"*.manifest "$d"sha256sums "$d"profiles.json /workdir/firmware/ 2>/dev/null || true
+              found=1
+            fi
+          done
+          ls -lh /workdir/firmware | head -40
+          if [ "$found" = "1" ]; then
+            echo "FIRMWARE=/workdir/firmware" >> $GITHUB_ENV
             echo "status=success" >> $GITHUB_OUTPUT
           else
             echo "status=fail" >> $GITHUB_OUTPUT
