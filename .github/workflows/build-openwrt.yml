@@ -1,0 +1,133 @@
+name: Build LEDE (airoha an7581/an7583 - Nokia XG-040G-MD/MF)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ssh_debug:
+        description: '是否开启 SSH 调试 (true/false)'
+        required: false
+        default: 'false'
+  # schedule:
+  #   - cron: '0 20 * * 5'
+
+env:
+  REPO_URL: https://github.com/coolsnowwolf/lede
+  REPO_BRANCH: master
+  CONFIG_FILE: .config
+  FEEDS_CONF: feeds.conf.default
+  UPLOAD_BIN_DIR: true
+  UPLOAD_FIRMWARE: true
+  UPLOAD_RELEASE: true
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          sudo -E apt-get -y purge azure-cli ghc* zulu* llvm* firefox google* dotnet* powershell openjdk* mongodb* moby* || true
+          sudo -E apt-get -y autoremove --purge || true
+          sudo -E apt-get -y clean
+          df -hT
+
+      - name: Init environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip libpython3-dev qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev genisoimage
+          sudo timedatectl set-timezone "$TZ"
+          sudo mkdir -p /workdir
+          sudo chown $USER:$GROUPS /workdir
+          echo "COMPILE_START_TIME=$(date +"%s")" >> $GITHUB_ENV
+
+      - name: Clone LEDE source
+        working-directory: /workdir
+        run: |
+          df -hT $PWD
+          git clone --depth=1 $REPO_URL -b $REPO_BRANCH openwrt
+          cd openwrt
+          echo "============================="
+          git log -1
+          echo "============================="
+
+      - name: Update & install feeds
+        working-directory: /workdir/openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load custom config
+        working-directory: /workdir/openwrt
+        run: |
+          [ -e files ] && mv files openwrt-files
+          [ -e $CONFIG_FILE ] && cp $CONFIG_FILE .config
+          make defconfig
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec cp /dev/null {} \;
+
+      - name: Compile firmware
+        id: compile
+        continue-on-error: true
+        working-directory: /workdir/openwrt
+        run: |
+          echo -e "$(nproc) thread compile"
+          make -j$(nproc) || make -j1 V=s
+          echo "COMPILE_STATUS=success" >> $GITHUB_ENV
+
+      - name: SSH debug on failure
+        if: failure() && inputs.ssh_debug == 'true'
+        uses: mxschmitt/action-tmate@v3
+        timeout-minutes: 60
+
+      - name: Check space usage
+        if: always()
+        run: df -hT
+
+      - name: Upload bin directory
+        uses: actions/upload-artifact@v4
+        if: env.UPLOAD_BIN_DIR == 'true'
+        with:
+          name: openwrt-bin
+          path: /workdir/openwrt/bin
+
+      - name: Organize firmware files
+        id: organize
+        if: env.UPLOAD_FIRMWARE == 'true' && !failure()
+        run: |
+          cd /workdir/openwrt/bin/targets/*/*
+          rm -rf packages
+          echo "FIRMWARE=$PWD" >> $GITHUB_ENV
+          echo "status=success" >> $GITHUB_OUTPUT
+
+      - name: Upload firmware to artifact
+        uses: actions/upload-artifact@v4
+        if: steps.organize.outputs.status == 'success'
+        with:
+          name: openwrt-firmware-an7581-an7583
+          path: ${{ env.FIRMWARE }}
+
+      - name: Upload firmware to release
+        id: release
+        uses: softprops/action-gh-release@v2
+        if: env.UPLOAD_RELEASE == 'true' && steps.organize.outputs.status == 'success' && env.COMPILE_STATUS == 'success'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: build_${{ env.COMPILE_START_TIME }}
+          release_name: LEDE airoha XG-040G-MD/MF build $(date +"%Y.%m.%d %H:%M")
+          body: |
+            LEDE (coolsnowwolf/lede @ ${{ env.REPO_BRANCH }})
+            Target: airoha an7581 + an7583
+            Devices: Nokia Bell XG-040G-MD, Nokia XG-040G-MF
+          draft: false
+          prerelease: false
+          files: ${{ env.FIRMWARE }}/*
