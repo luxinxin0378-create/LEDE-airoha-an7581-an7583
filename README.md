@@ -8,6 +8,8 @@
 |---|---|---|
 | 诺基亚贝尔 XG-040G-MD（XG-PON 光猫） | AN7581 | `nokia_xg-040g-md-ubi` |
 | 诺基亚 XG-040G-MF（XG-PON 光猫） | AN7583 | `nokia_xg-040g-mf-ubi` |
+| 烽火 HG5585F-CT（WiFi6 光猫） | AN7581 | `fiberhome_hg5585f-ct` |
+| 烽火 HG5585F-CU（WiFi6 光猫） | AN7581 | `fiberhome_hg5585f-cu` |
 
 ## 使用方法
 

@@ -127,7 +127,7 @@ jobs:
           body: |
             LEDE (coolsnowwolf/lede @ ${{ env.REPO_BRANCH }})
             Target: airoha an7581 + an7583
-            Devices: Nokia Bell XG-040G-MD, Nokia XG-040G-MF
+            Devices: Nokia Bell XG-040G-MD, Nokia XG-040G-MF, FiberHome HG5585F-CT, FiberHome HG5585F-CU
           draft: false
           prerelease: false
           files: ${{ env.FIRMWARE }}/*
