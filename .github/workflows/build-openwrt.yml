@@ -11,7 +11,6 @@ on:
 env:
   REPO_URL: https://github.com/coolsnowwolf/lede
   REPO_BRANCH: master
-  CONFIG_FILE: .config
   UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
   UPLOAD_RELEASE: true
@@ -73,36 +72,27 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Load custom config (force single subtarget)
+      - name: Load custom config
         working-directory: /workdir/openwrt
         run: |
-          cp -f "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
-
-          # 只保留当前矩阵的 subtarget，另一个显式关闭（OpenWrt 一次只能编一个 subtarget）
-          for st in an7581 an7583; do
-            if [ "$st" = "${{ matrix.subtarget }}" ]; then
-              sed -i "/^CONFIG_TARGET_airoha_${st}=/d" .config
-              sed -i "/^# CONFIG_TARGET_airoha_${st} is not set/d" .config
-              echo "CONFIG_TARGET_airoha_${st}=y" >> .config
-            else
-              sed -i "/^CONFIG_TARGET_airoha_${st}=/d" .config
-              sed -i "/^CONFIG_TARGET_airoha_${st}_DEVICE_/d" .config
-              echo "# CONFIG_TARGET_airoha_${st} is not set" >> .config
-            fi
-          done
-
+          # 每个 subtarget 用独立配置文件（OpenWrt 一次只能编译一个 subtarget）
+          cp -f "$GITHUB_WORKSPACE/configs/${{ matrix.subtarget }}.config" .config
           [ -d "$GITHUB_WORKSPACE/files" ] && cp -a "$GITHUB_WORKSPACE/files" ./files
           make defconfig
 
           echo "===== 生效配置校验 ====="
-          grep -E "^CONFIG_TARGET_BOARD=|^CONFIG_TARGET_SUBTARGET=|^CONFIG_TARGET_airoha_an" .config
-          grep -E "^CONFIG_TARGET_airoha_an.*_DEVICE_" .config
+          grep -E "^CONFIG_TARGET_BOARD=|^CONFIG_TARGET_SUBTARGET=" .config
+          grep -E "^CONFIG_TARGET_DEVICE_airoha" .config
           if ! grep -q "^CONFIG_TARGET_SUBTARGET=\"${{ matrix.subtarget }}\"" .config; then
             echo "::error::subtarget 未生效，实际为: $(grep '^CONFIG_TARGET_SUBTARGET=' .config)"
             exit 1
           fi
-          if ! grep -q "^CONFIG_TARGET_airoha_${{ matrix.subtarget }}_DEVICE_" .config; then
+          if ! grep -q "^CONFIG_TARGET_DEVICE_airoha_${{ matrix.subtarget }}_DEVICE_" .config; then
             echo "::error::没有选中任何设备"
+            exit 1
+          fi
+          if grep -q "^CONFIG_TARGET_DEVICE_airoha_$( [ "${{ matrix.subtarget }}" = an7581 ] && echo an7583 || echo an7581 )_DEVICE_" .config; then
+            echo "::error::混入了另一个 subtarget 的设备"
             exit 1
           fi
 

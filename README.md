@@ -22,7 +22,7 @@
 
 ## 自定义配置
 
-- 固件配置：修改根目录 `.config`（种子配置，`make defconfig` 会自动展开）
+- 固件配置：修改 `configs/an7581.config`（MD/CT/CU）或 `configs/an7583.config`（MF）
 - 想放入固件的文件：仓库根目录建 `files/` 目录（如 `files/etc/config/network`）
 
 ## 注意事项
