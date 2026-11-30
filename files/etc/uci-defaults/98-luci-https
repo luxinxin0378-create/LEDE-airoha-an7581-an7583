@@ -1,0 +1,41 @@
+#!/bin/sh
+# LuCI HTTPS 自签证书 + 关闭 http->https 强制跳转
+# ------------------------------------------------------------
+# 手机浏览器提示「与 192.168.1.1 的连接不安全 / 证书不受信任」的原因：
+#   uhttpd 用自签证书提供 HTTPS，且 redirect_https=1 把 http://192.168.1.1 强制
+#   跳到 https，而自签证书不在手机信任链里，每次访问都会弹警告。
+# 处理策略：
+#   1) 先生成一次证书（px5g 已随 luci-ssl 安装），让 https 正常可用；
+#   2) 关闭 redirect_https，用 http://192.168.1.1 访问时不再被强制跳到 https，
+#      手机的警告就消失了（局域网内用 http 完全够用）；
+#   3) 想继续用 https://192.168.1.1 的话，在手机上把证书装成受信任根证书即可。
+
+CERT_DIR=/etc/uhttpd
+mkdir -p "$CERT_DIR"
+
+if [ ! -s "$CERT_DIR/certificate.pem" ] || [ ! -s "$CERT_DIR/key.pem" ]; then
+    if command -v px5g >/dev/null 2>&1; then
+        px5g selfsigned -der \
+            -ec -setcert 1024 \
+            -newkey rsa:2048 \
+            -days 7300 \
+            -keyout /tmp/uhttpd_key.pem \
+            -out /tmp/uhttpd_cert.pem 2>/dev/null
+        if [ -s /tmp/uhttpd_cert.pem ]; then
+            mv -f /tmp/uhttpd_cert.pem "$CERT_DIR/certificate.pem"
+            mv -f /tmp/uhttpd_key.pem "$CERT_DIR/key.pem"
+            echo "uhttpd 自签证书已生成"
+        fi
+    fi
+fi
+
+# 关闭强制 https 跳转
+uci -q set uhttpd.main.redirect_https=0
+[ -s "$CERT_DIR/certificate.pem" ] && uci -q set uhttpd.main.cert="$CERT_DIR/certificate.pem"
+[ -s "$CERT_DIR/key.pem" ] && uci -q set uhttpd.main.key="$CERT_DIR/key.pem"
+uci -q commit uhttpd
+
+# 清掉旧的重定向默认值（部分版本写在 uci-defaults 里）
+sed -i 's/redirect_https[[:space:]]*1/redirect_https 0/' /etc/config/uhttpd 2>/dev/null
+
+exit 0

@@ -1,0 +1,58 @@
+#!/bin/sh
+# NPU 加速一键状态查看
+# Airoha AN7581/AN7583 的转发加速由 PPE（Packet Processing Engine，也就是
+# OpenWrt 里的“硬件流量分载”）+ EDMA 完成，NPU 固件负责可编程数据面。
+# 本脚本把判断「加速是否真的开了、流量是否真的走了硬件」的关键点汇总输出。
+
+echo "=============================================="
+echo " Airoha NPU / PPE 硬件加速状态"
+echo "=============================================="
+
+echo
+echo "---- 1. NPU 固件包 ----"
+for p in airoha-en7581-npu-firmware airoha-an7583-npu-firmware; do
+    opkg list-installed 2>/dev/null | grep -q "^$p " && opkg list-installed | grep "^$p "
+done
+ls -l /lib/firmware/airoha/ 2>/dev/null || echo "未找到 /lib/firmware/airoha"
+
+echo
+echo "---- 2. NPU 驱动 / 设备树节点 ----"
+if [ -d /sys/bus/platform/drivers/airoha-npu ] || [ -d /sys/devices/platform/1e900000.npu ]; then
+    echo "NPU 设备节点存在"
+    ls -l /sys/devices/platform/1e900000.npu/driver 2>/dev/null
+else
+    echo "未找到 1e900000.npu（可能未启用或设备树未包含）"
+fi
+dmesg 2>/dev/null | grep -i -E "airoha.*(npu|ppe)|npu.*(firmware|fw version)" | tail -12
+
+echo
+echo "---- 3. PPE 硬件分载（真正的转发加速）----"
+HW="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
+SW="$(uci -q get firewall.@defaults[0].flow_offloading)"
+echo "flow_offloading      = ${SW:-未设置}"
+echo "flow_offloading_hw   = ${HW:-未设置}"
+if [ "$HW" = "1" ]; then
+    echo ">>> 硬件流量分载 已开启"
+elif [ "$SW" = "1" ]; then
+    echo ">>> 仅软件流量分载，硬件分载未开启"
+else
+    echo ">>> 流量分载未开启"
+fi
+
+echo
+echo "---- 4. 已下发到硬件的流表项 ----"
+ls /sys/kernel/debug/ppe/ 2>/dev/null && head -20 /sys/kernel/debug/ppe/bind 2>/dev/null
+CLS="$(tc -s qdisc show dev 2>/dev/null | grep -c flow)" 2>/dev/null
+echo "（有大量 bind 表项 = 流量确实走了硬件转发）"
+
+echo
+echo "---- 5. 中断负载 ----"
+grep -i -E "npu|edma|eth" /proc/interrupts | head -12
+
+echo
+echo "---- 6. 收发统计（eth0/ppe）----"
+ip -s link show eth0 2>/dev/null | tail -6
+
+echo
+echo "完成。若 3 中显示「仅软件」或「未开启」，到 LuCI -> 网络 -> 防火墙 -> 常规设置"
+echo "勾选「硬件流量分载(HW offload)」即可。"

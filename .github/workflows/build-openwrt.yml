@@ -142,6 +142,8 @@ jobs:
             CONFIG_PACKAGE_kmod-usb-net-qmi-wwan \
             CONFIG_PACKAGE_kmod-usb-serial-option \
             CONFIG_PACKAGE_cpufreq \
+            CONFIG_PACKAGE_luci-ssl \
+            CONFIG_PACKAGE_htop \
             CONFIG_PACKAGE_kmod-tun ; do
             if grep -q "^$c=y" .config; then
               echo "OK   $c"
