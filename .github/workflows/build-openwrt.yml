@@ -69,8 +69,42 @@ jobs:
       - name: Update & install feeds
         working-directory: /workdir/openwrt
         run: |
+          # 在默认 feeds 基础上追加第三方 feeds（PassWall2 / OpenClash / QModem）
+          cp feeds.conf.default feeds.conf
+          {
+            echo ""
+            echo "src-git qmodem https://github.com/FUjr/QModem.git;main"
+            echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main"
+            echo "src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git;main"
+            echo "src-git openclash https://github.com/vernesong/OpenClash.git;master"
+          } >> feeds.conf
+          echo "===== 实际生效的 feeds ====="
+          grep -v '^#' feeds.conf | grep -v '^$'
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+          # QModem 仓库是 application/luci 多层结构，若 feeds 未自动链接则手动补
+          if [ -d feeds/qmodem ]; then
+            for p in application/qmodem application/qmodem_smsd application/sms_forwarder_next \
+                     application/libqmodem-sms application/tom_modem application/ubus_at_daemon \
+                     luci/luci-app-qmodem-next ; do
+              name=$(basename "$p")
+              if [ -d "feeds/qmodem/$p" ] && [ ! -e "package/feeds/qmodem/$name" ]; then
+                mkdir -p package/feeds/qmodem
+                ln -sfn "../../../feeds/qmodem/$p" "package/feeds/qmodem/$name"
+                echo "手动补链: $name"
+              fi
+            done
+          fi
+
+          echo "===== 关键包可用性检查 ====="
+          for p in luci-app-passwall2 luci-app-openclash luci-app-adguardhome qmodem luci-app-qmodem-next; do
+            if find package/feeds -maxdepth 2 -name "$p" 2>/dev/null | grep -q .; then
+              echo "OK   $p"
+            else
+              echo "::error::$p 未找到，后续会失败"
+            fi
+          done
 
       - name: Load custom config
         working-directory: /workdir/openwrt
@@ -96,6 +130,35 @@ jobs:
             exit 1
           fi
 
+          echo "===== 关键插件校验 ====="
+          missing=0
+          for c in \
+            CONFIG_PACKAGE_luci-app-passwall2 \
+            CONFIG_PACKAGE_luci-app-openclash \
+            CONFIG_PACKAGE_luci-app-adguardhome \
+            CONFIG_PACKAGE_luci-app-ssr-plus \
+            CONFIG_PACKAGE_qmodem \
+            CONFIG_PACKAGE_luci-app-qmodem-next \
+            CONFIG_PACKAGE_usb-modeswitch \
+            CONFIG_PACKAGE_kmod-usb-net-qmi-wwan \
+            CONFIG_PACKAGE_kmod-usb-serial-option \
+            CONFIG_PACKAGE_kmod-tun ; do
+            if grep -q "^$c=y" .config; then
+              echo "OK   $c"
+            else
+              echo "::error::$c 未生效（包不存在或依赖不满足）"
+              missing=1
+            fi
+          done
+          if [ $missing -ne 0 ]; then
+            echo "===== 未生效的包定义（前 40 行）====="
+            ./scripts/feeds list -n 2>/dev/null | sort > /tmp/avail.txt || true
+            for p in luci-app-passwall2 luci-app-openclash luci-app-adguardhome qmodem luci-app-qmodem-next; do
+              grep -q "^$p\b" /tmp/avail.txt && echo "可用: $p" || echo "缺失: $p"
+            done
+            exit 1
+          fi
+
           # 预下载源码包，带重试
           for i in 1 2 3; do
             make download -j$(nproc) || true
@@ -108,7 +171,7 @@ jobs:
       - name: Compile firmware
         id: compile
         continue-on-error: true
-        timeout-minutes: 300
+        timeout-minutes: 380
         working-directory: /workdir/openwrt
         run: |
           echo -e "$(nproc) thread compile"
