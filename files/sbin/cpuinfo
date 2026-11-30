@@ -1,0 +1,116 @@
+#!/bin/sh
+# /sbin/cpuinfo —— 供大雕 autocore-arm 的概览页（status/overview）调用
+# ------------------------------------------------------------
+# 上游 coolsnowwolf/lede package/lean/autocore/files/arm/sbin/cpuinfo 的问题：
+#   else 分支只读 /sys/.../cpufreq/policy0/cpuinfo_cur_freq，
+#   而 Airoha AN7581 / AN7583 的 cpufreq 驱动（CONFIG_ARM_AIROHA_SOC_CPUFREQ）
+#   只导出 scaling_cur_freq，没有 cpuinfo_cur_freq，
+#   于是 cpu_freq 为空 → 概览页「架构」后面只剩温度、频率消失。
+# 另外 /proc/cpuinfo 在 airoha 上没有 model name，会退化成 "ARMv8 Processor"。
+#
+# 本脚本保持上游输出格式（X x N (freq, temp)），同时兼容全平台：
+#   频率：cpuinfo_cur_freq → scaling_cur_freq → BogoMIPS（逐级回退）
+#   温度：thermal_zone0/temp（毫摄氏度）→ hwmon temp1_input
+#   架构：/proc/cpuinfo 各字段 → 设备树 compatible → 兜底
+
+# ---------------- 架构 ----------------
+cpu_arch="$(awk -F': ' '/^model name|^Model|^Hardware|^cpu model/ {print $2; exit}' /proc/cpuinfo 2>/dev/null)"
+if [ -z "$cpu_arch" ]; then
+	case "$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | head -n1)" in
+	*airoha,an7581*|*airoha,en7581*) cpu_arch="ARMv8 Cortex-A53" ;;
+	*airoha,an7583*)                 cpu_arch="ARMv8 Cortex-A53" ;;
+	*airoha*)                        cpu_arch="ARMv8 Processor" ;;
+	esac
+fi
+[ -z "$cpu_arch" ] && cpu_arch="ARMv8 Processor"
+
+cpu_cores="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
+[ -z "$cpu_cores" ] || [ "$cpu_cores" -eq 0 ] 2>/dev/null && cpu_cores="$(nproc 2>/dev/null || echo 1)"
+
+# ---------------- 频率 ----------------
+# 取某策略目录下的实时频率（Hz），优先 cpuinfo_cur_freq
+read_freq_khz() {
+	# $1 = policy 目录
+	for f in cpuinfo_cur_freq scaling_cur_freq; do
+		if [ -r "$1/$f" ]; then
+			local v
+			v="$(cat "$1/$f" 2>/dev/null)"
+			[ -n "$v" ] && [ "$v" -gt 0 ] 2>/dev/null && { echo "$v"; return 0; }
+		fi
+	done
+	# 兜底：拿 OPP 表里的最高档（至少不会显示为空）
+	for f in cpuinfo_max_freq scaling_max_freq; do
+		if [ -r "$1/$f" ]; then
+			local v
+			v="$(cat "$1/$f" 2>/dev/null)"
+			[ -n "$v" ] && [ "$v" -gt 0 ] 2>/dev/null && { echo "$v"; return 0; }
+		fi
+	done
+	return 1
+}
+
+khz_to_mhz() {
+	[ -n "$1" ] || return 1
+	echo $(( $1 / 1000 ))
+}
+
+CPU_BASE=/sys/devices/system/cpu/cpufreq
+cpu_freq=""
+big_cpu_freq=""
+
+case "$(cat /etc/openwrt_release 2>/dev/null)" in
+*bcm27xx*)
+	cpu_freq="$(expr $(vcgencmd measure_clock arm 2>/dev/null | awk -F '=' '{print $2}') / 1000000 2>/dev/null)Mhz"
+	;;
+*bcm53xx*)
+	cpu_freq="$(nvram get clkfreq 2>/dev/null | awk -F ',' '{print $1}')MHz"
+	;;
+*mvebu*)
+	cpu_freq="$(awk -F': ' '/BogoMIPS/ {print $2; exit}' /proc/cpuinfo 2>/dev/null)MHz"
+	;;
+*)
+	# 通用 ARM/aarch64：policy0 频率；若存在 policy4/6（大小核）分别取
+	f0="$(read_freq_khz "$CPU_BASE/policy0")"
+	m0="$(khz_to_mhz "$f0")"
+	[ -n "$m0" ] && cpu_freq="${m0}MHz"
+
+	for p in policy4 policy6; do
+		[ -d "$CPU_BASE/$p" ] || continue
+		fp="$(read_freq_khz "$CPU_BASE/$p")"
+		mp="$(khz_to_mhz "$fp")"
+		[ -n "$mp" ] && big_cpu_freq="${mp}MHz "
+	done
+
+	# 完全没有 cpufreq 的极老/极简平台，最后退回 BogoMIPS
+	if [ -z "$cpu_freq" ]; then
+		bogo="$(awk -F': ' '/BogoMIPS/ {print $2; exit}' /proc/cpuinfo 2>/dev/null)"
+		[ -n "$bogo" ] && cpu_freq="${bogo}MHz"
+	fi
+	;;
+esac
+
+# ---------------- 温度 ----------------
+cpu_temp=""
+if [ -r /sys/class/thermal/thermal_zone0/temp ]; then
+	cpu_temp="$(awk 'BEGIN{printf "%.1f", '"$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0)"'/1000}')°C"
+else
+	# 没有 thermal_zone 时尝试 hwmon (kmod-hwmon-*)
+	for t in /sys/class/hwmon/hwmon*/temp1_input; do
+		[ -r "$t" ] || continue
+		cpu_temp="$(awk 'BEGIN{printf "%.1f", '"$(cat "$t" 2>/dev/null || echo 0)"'/1000}')°C"
+		break
+	done
+fi
+
+# ---------------- 输出（保持上游格式）----------------
+# airoha / 通用：X x N (频率, 温度)；温度缺失时只显示频率，反之亦然
+parts=""
+[ -n "$cpu_freq" ]     && parts="$cpu_freq"
+[ -n "$big_cpu_freq" ] && parts="${big_cpu_freq}${parts}"
+[ -n "$cpu_temp" ]     && parts="${parts}${parts:+, }$cpu_temp"
+
+if [ -n "$parts" ]; then
+	echo -n "${cpu_arch} x ${cpu_cores} (${parts})"
+else
+	echo -n "${cpu_arch} x ${cpu_cores}"
+fi

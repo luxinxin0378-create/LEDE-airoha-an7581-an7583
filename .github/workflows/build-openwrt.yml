@@ -89,6 +89,27 @@ jobs:
             echo "已注入本地包: $(ls /workdir/openwrt/package/airoha-extra)"
           fi
 
+          # 概览页 CPU 频率/温度补丁：
+          # 大雕 autocore 的 cpuinfo 只读 cpuinfo_cur_freq，Airoha 只有 scaling_cur_freq，
+          # 直接在源码树里打补丁（rootfs 里的 files/sbin/cpuinfo 会被它覆盖，所以不能只靠 files/）。
+          CPUINFO=package/lean/autocore/files/arm/sbin/cpuinfo
+          if [ -f "$CPUINFO" ]; then
+            if grep -q 'cpuinfo_cur_freq' "$CPUINFO" && ! grep -q 'scaling_cur_freq' "$CPUINFO"; then
+              sed -i 's#cat "/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_cur_freq"#cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null#g' "$CPUINFO"
+              sed -i 's#cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_cur_freq#cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null#g' "$CPUINFO"
+              echo "已为 autocore/cpuinfo 打 airoha 频率补丁："
+              grep -n 'scaling_cur_freq' "$CPUINFO"
+            else
+              echo "autocore/cpuinfo 无需补丁或已打过"
+            fi
+            if ! grep -q 'scaling_cur_freq' "$CPUINFO"; then
+              echo "::error::autocore/cpuinfo 补丁未生效，概览页将不显示频率"
+              exit 1
+            fi
+          else
+            echo "::warning::未找到 $CPUINFO（上游结构调整），跳过补丁"
+          fi
+
           # QModem 仓库是 application/luci 多层结构，若 feeds 未自动链接则手动补
           if [ -d feeds/qmodem ]; then
             for p in application/qmodem application/qmodem_smsd application/sms_forwarder_next \
