@@ -138,6 +138,12 @@ jobs:
             echo "::error::luci-app-airoha-npu 本地源码缺失"
             exit 1
           fi
+          if [ -f package/airoha-extra/quectel-cm/Makefile ]; then
+            echo "OK   quectel-cm（原版，本地 feed）"
+          else
+            echo "::error::quectel-cm 本地源码缺失"
+            exit 1
+          fi
 
       - name: Load custom config
         working-directory: /workdir/openwrt
@@ -179,6 +185,7 @@ jobs:
             CONFIG_PACKAGE_luci-ssl \
             CONFIG_PACKAGE_htop \
             CONFIG_PACKAGE_luci-app-airoha-npu \
+            CONFIG_PACKAGE_quectel-cm \
             CONFIG_PACKAGE_kmod-tun ; do
             if grep -q "^$c=y" .config; then
               echo "OK   $c"
