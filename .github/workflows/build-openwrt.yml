@@ -82,6 +82,13 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+          # 仓库内置的本地 feed：Airoha NPU 状态插件（源码随仓库，不依赖外部仓库可用性）
+          if [ -d "$GITHUB_WORKSPACE/feeds-extra" ]; then
+            mkdir -p /workdir/openwrt/package/airoha-extra
+            cp -a "$GITHUB_WORKSPACE/feeds-extra/." /workdir/openwrt/package/airoha-extra/
+            echo "已注入本地包: $(ls /workdir/openwrt/package/airoha-extra)"
+          fi
+
           # QModem 仓库是 application/luci 多层结构，若 feeds 未自动链接则手动补
           if [ -d feeds/qmodem ]; then
             for p in application/qmodem application/qmodem_smsd application/sms_forwarder_next \
@@ -104,6 +111,12 @@ jobs:
               echo "::error::$p 未找到，后续会失败"
             fi
           done
+          if [ -f package/airoha-extra/luci-app-airoha-npu/Makefile ]; then
+            echo "OK   luci-app-airoha-npu（本地 feed）"
+          else
+            echo "::error::luci-app-airoha-npu 本地源码缺失"
+            exit 1
+          fi
 
       - name: Load custom config
         working-directory: /workdir/openwrt
@@ -144,6 +157,7 @@ jobs:
             CONFIG_PACKAGE_cpufreq \
             CONFIG_PACKAGE_luci-ssl \
             CONFIG_PACKAGE_htop \
+            CONFIG_PACKAGE_luci-app-airoha-npu \
             CONFIG_PACKAGE_kmod-tun ; do
             if grep -q "^$c=y" .config; then
               echo "OK   $c"
