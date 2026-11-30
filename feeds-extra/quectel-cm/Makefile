@@ -44,18 +44,20 @@ define Build/Prepare
 endef
 
 define Build/Compile
-	$(MAKE) -C $(PKG_BUILD_DIR) \
-		CC="$(TARGET_CC)" \
-		CFLAGS="$(TARGET_CFLAGS) -Wall -O2" \
-		LDFLAGS="$(TARGET_LDFLAGS)" \
-		quectel-CM
+	( cd $(PKG_BUILD_DIR) && \
+	  $(TARGET_CC) $(TARGET_CFLAGS) -Wall -O2 \
+		QmiWwanCM.c GobiNetCM.c main.c MPQMUX.c QMIThread.c util.c \
+		qmap_bridge_mode.c mbim-cm.c device.c atc.c atchannel.c at_tok.c udhcpc.c \
+		-o quectel-CM $(TARGET_LDFLAGS) -lpthread -ldl -lrt )
 endef
 
 define Package/quectel-cm/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/quectel-CM $(1)/usr/bin/quectel-CM
 	$(INSTALL_DIR) $(1)/etc/qmodem
-	$(INSTALL_DATA) ./files/ec20-dial.sh $(1)/etc/qmodem/ec20-dial.sh
+	$(INSTALL_BIN) ./files/ec20-dial.sh $(1)/etc/qmodem/ec20-dial.sh
+	$(INSTALL_BIN) ./files/cm-switch.sh $(1)/etc/qmodem/cm-switch.sh
+	$(INSTALL_DIR) $(1)/usr/local/lib/qmodem-cm
 endef
 
 $(eval $(call BuildPackage,quectel-cm))

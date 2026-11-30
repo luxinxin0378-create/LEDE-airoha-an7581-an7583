@@ -234,7 +234,14 @@ UINT cpu_to_le32 (UINT v32) {
     return tmp;
 }
 
+/* QModem 兼容：-D 表示不要把 DNS 写进 /etc/resolv.conf（由 netifd/dnsmasq 接管）*/
+int qcm_no_dns = 0;
+
 void update_resolv_conf(int iptype, const char *ifname, const char *dns1, const char *dns2) {
+    if (qcm_no_dns) {
+        dbg_time("skip dns update (IPV%d %s) because -D is set", iptype, ifname);
+        return;
+    }
     const char *dns_file = "/etc/resolv.conf";
     FILE *dns_fp;
     char dns_line[256];

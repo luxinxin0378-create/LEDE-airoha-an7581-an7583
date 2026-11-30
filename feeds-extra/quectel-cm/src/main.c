@@ -763,6 +763,11 @@ int main(int argc, char *argv[])
                 profile.enable_bridge = 1;
             break;
 			
+            case 'D':
+                /* QModem 兼容参数：不自动写 /etc/resolv.conf */
+                qcm_no_dns = 1;
+                break;
+
             case 'k':
                 if (has_more_argv()) {
                     return kill_data_call_pdp(argv[opt++][0] - '0', argv[0]);

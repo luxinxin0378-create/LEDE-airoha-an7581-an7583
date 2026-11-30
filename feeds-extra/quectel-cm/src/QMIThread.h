@@ -321,6 +321,7 @@ extern UINT  ql_swap32(UINT v32);
 extern USHORT cpu_to_le16(USHORT v16);
 extern UINT cpu_to_le32(UINT v32);
 extern void update_resolv_conf(int iptype, const char *ifname, const char *dns1, const char *dns2);
+extern int qcm_no_dns;
 void update_ipv4_address(const char *ifname, const char *ip, const char *gw, unsigned prefix);
 void update_ipv6_address(const char *ifname, const char *ip, const char *gw, unsigned prefix);
 int reattach_driver(PROFILE_T *profile);
