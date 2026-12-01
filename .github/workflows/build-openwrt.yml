@@ -110,7 +110,20 @@ jobs:
         run: |
           # 每个 subtarget 用独立配置文件（OpenWrt 一次只能编译一个 subtarget）
           cp -f "$GITHUB_WORKSPACE/configs/${{ matrix.subtarget }}.config" .config
-          [ -d "$GITHUB_WORKSPACE/files" ] && cp -a "$GITHUB_WORKSPACE/files" ./files
+          if [ -d "$GITHUB_WORKSPACE/files" ]; then
+            cp -a "$GITHUB_WORKSPACE/files" ./files
+            echo "===== files/ 已注入 ====="
+            find ./files -type f | sort
+            if [ -f ./files/etc/init.d/usbpower ]; then
+              chmod 0755 ./files/etc/init.d/usbpower
+              echo "OK   usbpower 开机脚本已注入"
+            else
+              echo "::warning::files/etc/init.d/usbpower 不存在，USB 5V 兜底脚本不会进固件"
+            fi
+          else
+            echo "::error::仓库根目录缺少 files/，USB 5V 兜底脚本无法注入"
+            exit 1
+          fi
           make defconfig
 
           echo "===== 生效配置校验 ====="
@@ -141,6 +154,10 @@ jobs:
             CONFIG_PACKAGE_usb-modeswitch \
             CONFIG_PACKAGE_kmod-usb-net-qmi-wwan \
             CONFIG_PACKAGE_kmod-usb-serial-option \
+            CONFIG_PACKAGE_kmod-usb-common \
+            CONFIG_PACKAGE_gpiod-tools \
+            CONFIG_PACKAGE_libgpiod \
+            CONFIG_KERNEL_DEVMEM \
             CONFIG_PACKAGE_kmod-tun ; do
             if grep -q "^$c=y" .config; then
               echo "OK   $c"
@@ -209,6 +226,18 @@ jobs:
         if: failure() && inputs.ssh_debug == 'true'
         uses: mxschmitt/action-tmate@v3
         timeout-minutes: 60
+
+      - name: Read USB 5V power
+        run: |
+          DTS_PATH=target/linux/airoha/dts
+          case "${{ matrix.subtarget }}" in
+            an7583) DTS_FILE=$DTS_PATH/an7583-nokia_xg-040g-mf-ubi.dts ;;
+            *)      DTS_FILE=$DTS_PATH/an7581-nokia_xg-040g-md-common.dtsi ;;
+          esac
+          echo "===== USB 5V 稳压器定义（$DTS_FILE）====="
+          grep -n -A9 "regulator-usb-5v" "$DTS_FILE" || echo "::warning::未找到 regulator-usb-5v"
+          echo "===== 固件内 USB 脚本 ====="
+          ls -l files/etc/init.d/usbpower 2>/dev/null || echo "::warning::缺少 usbpower 脚本"
 
       - name: Check space usage
         if: always()
