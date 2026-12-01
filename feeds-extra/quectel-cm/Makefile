@@ -35,7 +35,7 @@ define Package/quectel-cm
   SECTION:=utils
   CATEGORY:=Utilities
   TITLE:=Quectel Connect Manager (QWRT binaries, AT profile + -D/-F patched)
-  DEPENDS:=+libjson-c +libgcc
+  DEPENDS:=+libjson-c
 endef
 
 define Package/quectel-cm/description

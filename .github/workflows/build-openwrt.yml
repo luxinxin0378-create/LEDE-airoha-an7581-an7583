@@ -334,7 +334,8 @@ jobs:
         id: organize
         if: always() && env.UPLOAD_FIRMWARE == 'true'
         run: |
-          mkdir -p /workdir/firmware
+          # 前面的步骤失败时 /workdir 可能根本没建起来，这里不要遮住真正的错误
+          mkdir -p /workdir/firmware || { echo "跳过：/workdir 不存在（编译未开始）"; exit 0; }
           src=/workdir/openwrt/bin/targets/airoha/${{ matrix.subtarget }}
           if [ -d "$src" ]; then
             # 逐个文件复制：某个通配符没有匹配时要跳过，不能让整个 cp 中止
