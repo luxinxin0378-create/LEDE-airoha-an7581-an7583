@@ -151,9 +151,16 @@ jobs:
             exit 1
           fi
           if [ -f package/airoha-extra/quectel-cm/Makefile ]; then
-            echo "OK   quectel-cm（原版，本地 feed）"
+            echo "OK   quectel-cm（QWRT 二进制，本地 feed）"
+            # 二进制来源校验：必须是 QWRT HG5585F-CT 里原样提取的那两个文件
+            (
+              cd package/airoha-extra/quectel-cm/files
+              md5sum quectel-CM quectel-CM-M
+              echo "bf98672786cd3c5869fc7021c712a38d  quectel-CM"   | md5sum -c -
+              echo "ede7e461a2acec7ddc27cdc85ffdaa73  quectel-CM-M" | md5sum -c -
+            ) || { echo "::error::quectel-CM 二进制校验失败（不是 QWRT 原版那份）"; exit 1; }
           else
-            echo "::error::quectel-cm 本地源码缺失"
+            echo "::error::quectel-cm 本地包缺失"
             exit 1
           fi
 
@@ -247,6 +254,18 @@ jobs:
           fi
           echo "OK   使用 generic QMI/MHI 驱动"
 
+          echo "===== Quectel CM 选择校验 ====="
+          if grep -q "^CONFIG_PACKAGE_qmodem_USE_TOM_CUSTOMIZED_QUECTEL_CM=y" .config; then
+            echo "::error::qmodem 仍选自带 Tom CM（quectel-CM-5G-M），会与我们的 /usr/bin/quectel-CM-M 抢同一路径"
+            exit 1
+          fi
+          if ! grep -q "^CONFIG_PACKAGE_qmodem_USING_NORMAL_QUECTEL_CM=y" .config; then
+            echo "::error::qmodem 的 CM 选择未指向本地 quectel-cm 包"
+            grep "^CONFIG_PACKAGE_qmodem_USING.*QUECTEL_CM" .config || true
+            exit 1
+          fi
+          echo "OK   qmodem 使用本地 quectel-cm（QWRT 二进制）"
+
       - name: Compile firmware
         id: compile
         timeout-minutes: 380
@@ -275,6 +294,21 @@ jobs:
           else
             echo "::error::编译结束但未产出 sysupgrade 固件（rc=$RC），看上面的编译错误"
             grep -E "ERROR: .* failed to build|Error [0-9]+$" /workdir/build.log | sort -u | head -20 || true
+            exit 1
+          fi
+
+          # 最终 rootfs 里的 quectel-CM 必须是 QWRT 原版那份（防止被 qmodem 自带版本覆盖）
+          echo "===== rootfs 内 quectel-CM 校验 ====="
+          found=0
+          for r in build_dir/target-*/root-*; do
+            [ -f "$r/usr/bin/quectel-CM-M" ] || continue
+            found=1
+            md5sum "$r/usr/bin/quectel-CM" "$r/usr/bin/quectel-CM-M" || true
+            echo "bf98672786cd3c5869fc7021c712a38d  $r/usr/bin/quectel-CM"   | md5sum -c - || { echo "::error::rootfs 里 /usr/bin/quectel-CM 不是 QWRT 原版"; exit 1; }
+            echo "ede7e461a2acec7ddc27cdc85ffdaa73  $r/usr/bin/quectel-CM-M" | md5sum -c - || { echo "::error::rootfs 里 /usr/bin/quectel-CM-M 不是 QWRT 原版"; exit 1; }
+          done
+          if [ $found -eq 0 ]; then
+            echo "::error::rootfs 里没有 /usr/bin/quectel-CM-M，qmodem 会拨号失败"
             exit 1
           fi
 
