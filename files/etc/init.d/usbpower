@@ -1,151 +1,188 @@
 #!/bin/sh /etc/rc.common
-# USB 5V VBUS 供电兜底
+# USB 5V VBUS 上电兜底
 #
-# 背景：Nokia XG-040G-MD/MF 的 USB 5V 由 GPIO 控制（MD=GPIO24，MF=GPIO30，低有效）。
-# 设备树里已经声明了 regulator-fixed / regulator-boot-on，但内核 regulator
-# 有可能没真正拉低该 GPIO，导致 USB 口无电。
+# 背景（Nokia XG-040G-MD / MF）
+#   设备树里 USB 5V 是 regulator-fixed，由 GPIO 使能：
+#     XG-040G-MD  GPIO24   （AN7581，pinctrl 引脚从 13 起编号）
+#     XG-040G-MF  GPIO30   （AN7583，pinctrl 引脚从 2 起编号）
+#   均低有效（拉低 = 通电）。
 #
-# 本脚本在启动后直接操作 sysfs 把 GPIO 拉成输出低电平，强制打开 VBUS。
-# 已开启则自动跳过（写 value 后回读校验）。
+#   实际固件里 regulator 没把 USB 口点亮，且 /sys/class/gpio 下没有对应的
+#   gpioN 目录（内核没给这个控制器的线建立 gpio-ranges 映射），所以
+#   echo N > /sys/class/gpio/export 这条路走不通。
+#
+# 本脚本按顺序尝试，任一成功即停：
+#   1. regulator sysfs：/sys/class/regulator/*/name == usb-5v 且未 enable
+#   2. gpioset（libgpiod，固件里有才用）
+#   3. devmem 直接改 SCU GPIO 数据/方向寄存器（需要 CONFIG_KERNEL_DEVMEM）
+#   同时会把 pinctrl 的 gpio 编号映射打到日志，便于核对真实引脚号。
+#
+# 关闭方式：/etc/config/usbpower 里 enable=0
+# 手动：/etc/init.d/usbpower start | stop | reload | status
 
 START=19
 STOP=89
-
 USE_PROCD=0
 
 LOG_TAG="usbpower"
 CFG="/etc/config/usbpower"
 
+# SCU GPIO 寄存器（AN7581 / AN7583 相同）
+#   0x1FBF0230 = GPIO 数据寄存器（bitN 对应 gpioN）
+#   0x1FBF0240 = GPIO 输出方向寄存器（1 = 输出）
+SCU_GPIO_DAT="0x1FBF0230"
+SCU_GPIO_OE="0x1FBF0240"
+
 log() { logger -t "$LOG_TAG" "$*"; echo "$LOG_TAG: $*"; }
 
-# 从设备树读取 regulator-usb-5v 的 gpio，失败则回退到已知值
-dt_gpio() {
-	local base num
+# ---------------------------------------------------------------- 型号识别
 
-	# <gpio 控制器 phandle 参数1 参数2>；参数1=gpio 编号，参数2=flags(0=高有效/1=低有效)
-	for f in /proc/device-tree/regulator-usb-5v/gpio \
-	         /proc/device-tree/regulator-usb-5v/gpios; do
-		[ -f "$f" ] || continue
-		num=$(od -An -tu4 -j4 -N4 "$f" 2>/dev/null | tr -d ' ')
-		[ -n "$num" ] || continue
-		echo "$num"
-		return 0
+board_model() {
+	cat /tmp/sysinfo/model 2>/dev/null
+}
+
+# 引脚号：pinctrl 绝对编号（不是 "gpioN" 名字里的 N）
+usb_pin() {
+	case "$(board_model)" in
+		*XG-040G-MF* | *xg-040g-mf*) echo 30 ;;   # gpio28
+		*XG-040G-MD* | *xg-040g-md*) echo 24 ;;   # gpio11
+		*XG-040G-TF* | *xg-040g-tf*) echo 24 ;;
+		*) echo "" ;;
+	esac
+}
+
+# ------------------------------------------------------- 1. regulator sysfs
+
+regulator_on() {
+	local r d s
+	for r in /sys/class/regulator/*/name; do
+		[ -r "$r" ] || continue
+		[ "$(cat "$r" 2>/dev/null)" = "usb-5v" ] || continue
+		d=${r%/name}
+		s=$(cat "$d/state" 2>/dev/null)
+		[ "$s" = "enabled" ] && return 0
+		log "regulator usb-5v 状态=${s:-unknown}，尝试 enable"
+		echo "enabled" > "$d/state" 2>/dev/null
+		[ "$(cat "$d/state" 2>/dev/null)" = "enabled" ] && return 0
+		return 1
 	done
 	return 1
 }
 
-gpio_label() {
-	grep -m1 -o '"[^"]*"' /proc/device-tree/regulator-usb-5v/regulator-name 2>/dev/null | tr -d '"'
-}
+# --------------------------------------------------- pinctrl 编号映射（诊断）
 
-pin_base() {
-	local dir b
-	for dir in /sys/class/gpio/gpiochip*/; do
-		[ -r "$dir/ngpio" ] || continue
-		b=$(cat "$dir/ngpio" 2>/dev/null)
-		# AN7581/AN7583 的 pinctrl 基址 2、共 50+ pin，选那个能覆盖整个范围的
-		[ -n "$b" ] && echo "${dir%/}"
-	done
-}
-
-find_line() {
-	local num="$1"
-	local dir chip line n base
-
-	# 方法 A：控制器自带 base 属性（老的 sysfs-gpio 接口）
-	for dir in /sys/class/gpio/gpiochip*/; do
-		base=$(cat "$dir/base" 2>/dev/null) || continue
-		n=$(cat "$dir/ngpio" 2>/dev/null) || continue
-		[ -z "$base" ] || [ -z "$n" ] && continue
-		if [ "$num" -ge "$base" ] && [ "$num" -lt $((base + n)) ]; then
-			echo $((num - base))
-			return 0
-		fi
-	done
-
-	# 方法 B：gpiochipN 编号即 line 编号（新版 gpiolib 常见）
-	if [ -e "/sys/class/gpio/gpiochip$num/label" ]; then
-		echo "$num"
-		return 0
-	fi
-
-	# 方法 C：按 label 排序后推测
-	i=0
-	for dir in $(ls -d /sys/class/gpio/gpiochip* 2>/dev/null | sort -V); do
-		line=$(cat "$dir/label" 2>/dev/null)
-		[ "$i" -eq "$num" ] && echo "$num" && return 0
-		i=$((i + 1))
-	done
-	return 1
-}
-
-export_pin() {
-	local num="$1" line="$2"
-	# 先尝试导出，EEXIST 忽略
-	echo "$num" > /sys/class/gpio/export 2>/dev/null
-	[ -d "/sys/class/gpio/gpio$num" ] && return 0
+dump_pinctrl_map() {
+	local f
+	f=$(ls /sys/kernel/debug/pinctrl/*/gpio 2>/dev/null | head -1)
+	[ -n "$f" ] || f=$(ls /sys/kernel/debug/pinctrl/*/gpio-ranges 2>/dev/null | head -1)
+	[ -n "$f" ] || return 1
+	log "pinctrl 映射（$f）："
+	head -80 "$f" 2>/dev/null | while IFS= read -r line; do log "  $line"; done
 	return 0
 }
 
+# ------------------------------------------------------------- 2. gpioset
+
+try_gpioset() {
+	local chip pin
+	command -v gpioset >/dev/null 2>&1 || return 1
+	pin=$(usb_pin)
+	[ -n "$pin" ] || return 1
+	for chip in /dev/gpiochip*; do
+		[ -e "$chip" ] || continue
+		# 低有效 + 拉低 = 通电，gpioset 用物理电平 0
+		if gpioset -c "$chip" "$pin=0" 2>/dev/null; then
+			log "gpioset 已拉低 $chip:$pin"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# -------------------------------------------------------------- 3. devmem
+
+pulse_scu_gpio() {
+	local bit="$1"
+	local dat oe mask
+
+	command -v devmem >/dev/null 2>&1 || { log "无 devmem 命令，跳过"; return 1; }
+
+	dat=$(devmem "$SCU_GPIO_DAT" 32 2>/dev/null)
+	oe=$(devmem "$SCU_GPIO_OE" 32 2>/dev/null)
+	[ -n "$dat" ] && [ -n "$oe" ] || { log "devmem 读 $SCU_GPIO_DAT 失败"; return 1; }
+
+	mask=$((1 << bit))
+
+	# 方向设为输出
+	if [ $(( (oe >> bit) & 1 )) -eq 0 ]; then
+		devmem "$SCU_GPIO_OE" 32 $(( oe | mask )) 2>/dev/null
+	fi
+
+	# 数据位清 0 = 低电平 = 通电（低有效）
+	if [ $(( (dat >> bit) & 1 )) -ne 0 ]; then
+		devmem "$SCU_GPIO_DAT" 32 $(( dat & ~mask )) 2>/dev/null
+	fi
+
+	sleep 1
+	dat=$(devmem "$SCU_GPIO_DAT" 32 2>/dev/null)
+	oe=$(devmem "$SCU_GPIO_OE" 32 2>/dev/null)
+	log "SCU GPIO bit$bit  oe=$oe  dat=$dat"
+	[ -n "$dat" ] && [ $(( (dat >> bit) & 1 )) -eq 0 ] && return 0
+	return 1
+}
+
+# ------------------------------------------------------------------- 主流程
+
 set_power() {
-	local state="$1"    # on | off
-	local gpio
-	gpio=$(dt_gpio) || gpio=""
-	if [ -z "$gpio" ]; then
-		case "$(cat /tmp/sysinfo/board_name 2>/dev/null)" in
-			*nokia*xg-040g-mf*) gpio=30 ;;
-			*nokia*xg-040g-md* | *nokia*xg-040g-tf*) gpio=24 ;;
-		esac
-	fi
-	[ -n "$gpio" ] || { log "未找到 USB 5V 控制 GPIO，跳过"; return 0; }
+	local mode="$1"   # on | off
+	local pin
+	pin=$(usb_pin)
 
-	# 先确认 regulator 框架是否已经打开
-	if [ "$state" = "on" ]; then
-		for r in /sys/class/regulator/regulator.*/name; do
-			[ -r "$r" ] || continue
-			if [ "$(cat "$r")" = "usb-5v" ]; then
-				d=${r%/name}
-				s=$(cat "$d/state" 2>/dev/null)
-				if [ "$s" = "enabled" ]; then
-					log "regulator usb-5v 已 enabled，无需处理"
-					return 0
-				fi
-				log "regulator usb-5v 状态为 ${s:-unknown}，用 sysfs 强制上电"
-			fi
-		done
+	log "型号=$(board_model)  引脚=$pin  目标=$mode"
+
+	if [ "$mode" = "on" ]; then
+		regulator_on && { log "regulator 已 enabled"; return 0; }
+		try_gpioset && return 0
 	fi
 
-	# 未导出则导出
-	[ -d "/sys/class/gpio/gpio$gpio" ] || echo "$gpio" > /sys/class/gpio/export 2>/dev/null
-	sleep 0.2
-	if [ ! -d "/sys/class/gpio/gpio$gpio" ]; then
-		log "GPIO$gpio 导出失败，放弃"
-		return 1
+	if [ -n "$pin" ]; then
+		dump_pinctrl_map
+		pulse_scu_gpio "$pin"
+		return $?
 	fi
 
-	echo out > "/sys/class/gpio/gpio$gpio/direction" 2>/dev/null
-	if [ "$state" = "on" ]; then
-		# 低有效：拉低 = 通电
-		echo 0 > "/sys/class/gpio/gpio$gpio/value" 2>/dev/null
-	else
-		echo 1 > "/sys/class/gpio/gpio$gpio/value" 2>/dev/null
-	fi
+	log "型号未识别，未做操作"
+	return 1
+}
 
-	cur=$(cat "/sys/class/gpio/gpio$gpio/value" 2>/dev/null)
-	log "GPIO$gpio 已设为 ${state}（value=$cur，低有效）"
+status() {
+	local r d s p
+	p=$(usb_pin)
+	echo "型号      : $(board_model)"
+	echo "USB 5V 脚 : ${p:-未知}"
+	for r in /sys/class/regulator/*/name; do
+		[ -r "$r" ] || continue
+		[ "$(cat "$r" 2>/dev/null)" = "usb-5v" ] || continue
+		d=${r%/name}
+		s=$(cat "$d/state" 2>/dev/null)
+		echo "regulator : usb-5v state=${s:-unknown}"
+	done
+	[ -e /sys/class/gpio/gpio30/value ] && echo "gpio30    : $(cat /sys/class/gpio/gpio30/value)"
+	[ -e /sys/class/gpio/gpio24/value ] && echo "gpio24    : $(cat /sys/class/gpio/gpio24/value)"
+	command -v gpioset >/dev/null 2>&1 && echo "gpioset   : 可用" || echo "gpioset   : 未安装"
+	command -v devmem  >/dev/null 2>&1 && echo "devmem    : 可用" || echo "devmem    : 未安装"
 }
 
 boot() {
 	local want=1
 	[ -f "$CFG" ] && want=$(uci -q get usbpower.config.enable)
-	[ "$want" = "0" ] && { log "已在 /etc/config/usbpower 中关闭，跳过"; return 0; }
+	[ "$want" = "0" ] && { log "已在 $CFG 中关闭，跳过"; return 0; }
 
 	set_power on
-	# USB 控制器可能比本脚本晚起来，几秒后复查一次
-	( sleep 8; grep -q "usb-5v" /sys/class/regulator/*/name 2>/dev/null || set_power on ) &
+	# USB 控制器可能比本脚本晚起来，8 秒后复查
+	( sleep 8; set_power on ) &
 }
 
-start() { set_power on; }
-stop()  { set_power off; }
-
+start()  { set_power on; }
+stop()   { set_power off; }
 reload() { set_power on; }
