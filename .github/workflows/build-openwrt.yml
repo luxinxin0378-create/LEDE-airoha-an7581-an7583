@@ -1,4 +1,4 @@
-name: Build LEDE (airoha an7581/an7583 - Nokia XG-040G-MD/MF)
+name: Build LEDE (airoha an7581 - Nokia XG-040G-MD + FiberHome HG5585F)
 
 on:
   workflow_dispatch:
@@ -29,8 +29,6 @@ jobs:
         include:
           - subtarget: an7581
             devices: Nokia XG-040G-MD, FiberHome HG5585F-CT/CU
-          - subtarget: an7583
-            devices: Nokia XG-040G-MF
 
     steps:
       - name: Checkout
@@ -154,15 +152,10 @@ jobs:
             cp -a "$GITHUB_WORKSPACE/files" ./files
             echo "===== files/ 已注入 ====="
             find ./files -type f | sort
-            if [ -f ./files/etc/init.d/usbpower ]; then
-              chmod 0755 ./files/etc/init.d/usbpower
-              echo "OK   usbpower 开机脚本已注入"
-            else
-              echo "::warning::files/etc/init.d/usbpower 不存在，USB 5V 兜底脚本不会进固件"
-            fi
+            chmod 0755 ./files/etc/uci-defaults/* 2>/dev/null || true
+            chmod 0755 ./files/etc/init.d/* 2>/dev/null || true
           else
-            echo "::error::仓库根目录缺少 files/，USB 5V 兜底脚本无法注入"
-            exit 1
+            echo "::warning::仓库根目录没有 files/，跳过注入"
           fi
           make defconfig
 
@@ -177,8 +170,8 @@ jobs:
             echo "::error::没有选中任何设备"
             exit 1
           fi
-          if grep -q "^CONFIG_TARGET_DEVICE_airoha_$( [ "${{ matrix.subtarget }}" = an7581 ] && echo an7583 || echo an7581 )_DEVICE_" .config; then
-            echo "::error::混入了另一个 subtarget 的设备"
+          if grep -q "^CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_" .config; then
+            echo "::error::混入了 an7583 的设备（已不再编译 MF）"
             exit 1
           fi
 
@@ -270,18 +263,6 @@ jobs:
         if: failure() && inputs.ssh_debug == 'true'
         uses: mxschmitt/action-tmate@v3
         timeout-minutes: 60
-
-      - name: Read USB 5V power
-        run: |
-          DTS_PATH=target/linux/airoha/dts
-          case "${{ matrix.subtarget }}" in
-            an7583) DTS_FILE=$DTS_PATH/an7583-nokia_xg-040g-mf-ubi.dts ;;
-            *)      DTS_FILE=$DTS_PATH/an7581-nokia_xg-040g-md-common.dtsi ;;
-          esac
-          echo "===== USB 5V 稳压器定义（$DTS_FILE）====="
-          grep -n -A9 "regulator-usb-5v" "$DTS_FILE" || echo "::warning::未找到 regulator-usb-5v"
-          echo "===== 固件内 USB 脚本 ====="
-          ls -l files/etc/init.d/usbpower 2>/dev/null || echo "::warning::缺少 usbpower 脚本"
 
       - name: Check space usage
         if: always()

@@ -1,17 +1,16 @@
 # LEDE-airoha-an7581-an7583
 
-基于 [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede)（Lean 大雕源码）的 GitHub Actions 云编译，目标平台为 Airoha AN7581 / AN7583。
+基于 [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede)（Lean 大雕源码）的 GitHub Actions 云编译，目标平台为 Airoha AN7581。
 
 ## 编译设备
 
 | 设备 | SoC | Profile |
 |---|---|---|
 | 诺基亚贝尔 XG-040G-MD（XG-PON 光猫） | AN7581 | `nokia_xg-040g-md-ubi` |
-| 诺基亚 XG-040G-MF（XG-PON 光猫） | AN7583 | `nokia_xg-040g-mf-ubi` |
 | 烽火 HG5585F-CT（WiFi6 光猫） | AN7581 | `fiberhome_hg5585f-ct` |
 | 烽火 HG5585F-CU（WiFi6 光猫） | AN7581 | `fiberhome_hg5585f-cu` |
 
-编译采用**矩阵并行**：`an7581` 和 `an7583` 各一个 job（OpenWrt 一次只能编译一个 subtarget）。
+> 诺基亚 XG-040G-MF（AN7583）已从编译列表移除：上游 AN7583 的 USB2 PHY / VBUS 适配不完整，两个 USB 口开机枚举报 `error -71` 且不响应热插拔，等上游修好再恢复。
 
 ## 内置插件
 
@@ -46,7 +45,7 @@ LuCI 中文界面、`htop`、`nano`、`picocom`、`curl`、`tcpdump`、exFAT / N
 ## 使用方法
 
 1. 进入仓库 **Actions** 页
-2. 选择 **Build LEDE (airoha an7581/an7583)**
+2. 选择 **Build LEDE (airoha an7581)**
 3. 点击 **Run workflow**（可选勾选 SSH 调试）
 4. 编译完成后：
    - 固件在 **Releases**（tag 形如 `build_<时间戳>_an7581`）
@@ -54,7 +53,7 @@ LuCI 中文界面、`htop`、`nano`、`picocom`、`curl`、`tcpdump`、exFAT / N
 
 ## 自定义配置
 
-- 固件配置：改 `configs/an7581.config`（MD/CT/CU）或 `configs/an7583.config`（MF）
+- 固件配置：改 `configs/an7581.config`（MD / CT / CU 共用）
 - 额外 feeds：在 workflow 的 `Update & install feeds` 步骤里追加
 - 想塞进固件的文件：仓库根目录建 `files/`（如 `files/etc/config/network`）
 
