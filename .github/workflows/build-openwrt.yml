@@ -46,6 +46,15 @@ jobs:
           sudo rm -rf /var/lib/apt/lists/*
           df -hT /
 
+      - name: Add swap
+        run: |
+          # 4 线程并行编译 python3/ruby 时容易 OOM，加 4G swap 兜底
+          sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
       - name: Init environment
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -235,7 +244,6 @@ jobs:
 
       - name: Compile firmware
         id: compile
-        continue-on-error: true
         timeout-minutes: 380
         working-directory: /workdir/openwrt
         run: |
@@ -243,21 +251,36 @@ jobs:
           set +e
           make -j$(nproc) 2>&1 | tee /workdir/build.log
           RC=${PIPESTATUS[0]}
-          if [ $RC -ne 0 ]; then
-            echo "===== compile failed (rc=$RC), last 150 lines ====="
-            tail -n 150 /workdir/build.log
-          fi
           set -e
+          if [ $RC -ne 0 ]; then
+            echo "===== 编译失败 rc=$RC ====="
+            echo "----- 出错位置（含上下文）-----"
+            grep -nE "Error [0-9]+|ERROR: .* failed to build|error:|undefined reference|cannot stat|No such file|Killed|Out of memory" /workdir/build.log | tail -5 | cut -d: -f1 | while read -r n; do
+              start=$(( n > 30 ? n - 30 : 1 ))
+              sed -n "${start},$(( n + 5 ))p" /workdir/build.log
+              echo "...... （第 $n 行）......"
+            done || true
+            echo "----- 末尾 120 行 -----"
+            tail -n 120 /workdir/build.log
+          fi
           ls -l bin/targets/airoha/${{ matrix.subtarget }}/ 2>/dev/null | head -30 || true
           if ls bin/targets/airoha/${{ matrix.subtarget }}/*sysupgrade* >/dev/null 2>&1; then
             echo "COMPILE_STATUS=success" >> $GITHUB_ENV
             echo "固件已生成"
           else
             echo "::error::编译结束但未产出 sysupgrade 固件（rc=$RC），看上面的编译错误"
-            # 打印真正的失败包
             grep -E "ERROR: .* failed to build|Error [0-9]+$" /workdir/build.log | sort -u | head -20 || true
             exit 1
           fi
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ matrix.subtarget }}
+          path: /workdir/build.log
+          retention-days: 5
+          if-no-files-found: warn
 
       - name: SSH debug on failure
         if: failure() && inputs.ssh_debug == 'true'
@@ -275,7 +298,10 @@ jobs:
           mkdir -p /workdir/firmware
           src=/workdir/openwrt/bin/targets/airoha/${{ matrix.subtarget }}
           if [ -d "$src" ]; then
-            cp -f "$src"/*.bin "$src"/*.itb "$src"/*.fip "$src"/*.manifest "$src"/sha256sums "$src"/profiles.json /workdir/firmware/ 2>/dev/null || true
+            # 逐个文件复制：某个通配符没有匹配时要跳过，不能让整个 cp 中止
+            for f in "$src"/*.bin "$src"/*.itb "$src"/*.fip "$src"/*.manifest "$src"/sha256sums "$src"/profiles.json; do
+              [ -e "$f" ] && cp -f "$f" /workdir/firmware/
+            done
           fi
           ls -lh /workdir/firmware || true
           if ls /workdir/firmware/*sysupgrade* >/dev/null 2>&1; then
