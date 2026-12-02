@@ -1,6 +1,13 @@
 name: Build LEDE (airoha an7581 - Nokia XG-040G-MD + FiberHome HG5585F)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-openwrt.yml'
+      - 'configs/**'
+      - 'feeds-extra/**'
+      - 'files/**'
   workflow_dispatch:
     inputs:
       ssh_debug:
@@ -137,7 +144,7 @@ jobs:
           fi
 
           echo "===== 关键包可用性检查 ====="
-          for p in luci-app-passwall2 luci-app-openclash luci-app-adguardhome qmodem luci-app-qmodem-next; do
+          for p in luci-app-passwall2 luci-app-openclash luci-app-adguardhome qmodem luci-app-qmodem-next qfirehose; do
             if find package/feeds -maxdepth 2 -name "$p" 2>/dev/null | grep -q .; then
               echo "OK   $p"
             else
@@ -205,6 +212,8 @@ jobs:
             CONFIG_PACKAGE_luci-app-ssr-plus \
             CONFIG_PACKAGE_qmodem \
             CONFIG_PACKAGE_luci-app-qmodem-next \
+            CONFIG_PACKAGE_qmodem_INCLUDE_ADD_QFIREHOSE_SUPPORT \
+            CONFIG_PACKAGE_qfirehose \
             CONFIG_PACKAGE_usb-modeswitch \
             CONFIG_PACKAGE_kmod-usb-net-qmi-wwan \
             CONFIG_PACKAGE_cpufreq \
@@ -227,7 +236,7 @@ jobs:
           if [ $missing -ne 0 ]; then
             echo "===== 未生效的包定义（前 40 行）====="
             ./scripts/feeds list -n 2>/dev/null | sort > /tmp/avail.txt || true
-            for p in luci-app-passwall2 luci-app-openclash luci-app-adguardhome qmodem luci-app-qmodem-next; do
+            for p in luci-app-passwall2 luci-app-openclash luci-app-adguardhome qmodem luci-app-qmodem-next qfirehose; do
               grep -q "^$p\b" /tmp/avail.txt && echo "可用: $p" || echo "缺失: $p"
             done
             exit 1
@@ -273,29 +282,29 @@ jobs:
         run: |
           echo -e "$(nproc) thread compile"
           set +e
-          make -j$(nproc) 2>&1 | tee /workdir/build.log
+          make -j"$(nproc)" 2>&1 | tee /workdir/build.log
           RC=${PIPESTATUS[0]}
           set -e
-          if [ $RC -ne 0 ]; then
-            echo "===== 编译失败 rc=$RC ====="
-            echo "----- 出错位置（含上下文）-----"
-            grep -nE "Error [0-9]+|ERROR: .* failed to build|error:|undefined reference|cannot stat|No such file|Killed|Out of memory" /workdir/build.log | tail -5 | cut -d: -f1 | while read -r n; do
-              start=$(( n > 30 ? n - 30 : 1 ))
-              sed -n "${start},$(( n + 5 ))p" /workdir/build.log
-              echo "...... （第 $n 行）......"
-            done || true
-            echo "----- 末尾 120 行 -----"
-            tail -n 120 /workdir/build.log
+
+          # 不允许 make 非零退出后，仅凭残留镜像文件把本次构建标成成功。
+          if [ "$RC" -ne 0 ]; then
+            echo "===== 并行编译失败 rc=$RC ====="
+            echo "----- 出错摘要（如构建输出提供）-----"
+            grep -nE "Error [0-9]+|ERROR: .* failed to build|error:|undefined reference|cannot stat|No such file|Killed|Out of memory" /workdir/build.log | tail -20 || true
+            echo "----- 编译日志末尾 160 行 -----"
+            tail -n 160 /workdir/build.log
+            exit "$RC"
           fi
-          ls -l bin/targets/airoha/${{ matrix.subtarget }}/ 2>/dev/null | head -30 || true
-          if ls bin/targets/airoha/${{ matrix.subtarget }}/*sysupgrade* >/dev/null 2>&1; then
-            echo "COMPILE_STATUS=success" >> $GITHUB_ENV
-            echo "固件已生成"
-          else
-            echo "::error::编译结束但未产出 sysupgrade 固件（rc=$RC），看上面的编译错误"
-            grep -E "ERROR: .* failed to build|Error [0-9]+$" /workdir/build.log | sort -u | head -20 || true
+
+          if ! ls "bin/targets/airoha/${{ matrix.subtarget }}/"*sysupgrade* >/dev/null 2>&1; then
+            echo "::error::make 返回成功，但没有生成 sysupgrade 固件"
+            tail -n 160 /workdir/build.log
             exit 1
           fi
+
+          echo "COMPILE_STATUS=success" >> "$GITHUB_ENV"
+          echo "固件已生成"
+          ls -lh "bin/targets/airoha/${{ matrix.subtarget }}/" | head -40
 
           # 最终 rootfs 里的 quectel-CM 必须是 QWRT 原版那份（防止被 qmodem 自带版本覆盖）
           echo "===== rootfs 内 quectel-CM 校验 ====="
@@ -304,21 +313,39 @@ jobs:
             [ -f "$r/usr/bin/quectel-CM-M" ] || continue
             found=1
             md5sum "$r/usr/bin/quectel-CM" "$r/usr/bin/quectel-CM-M" || true
-            echo "bf98672786cd3c5869fc7021c712a38d  $r/usr/bin/quectel-CM"   | md5sum -c - || { echo "::error::rootfs 里 /usr/bin/quectel-CM 不是 QWRT 原版"; exit 1; }
+            echo "bf98672786cd3c5869fc7021c712a38d  $r/usr/bin/quectel-CM" | md5sum -c - || { echo "::error::rootfs 里 /usr/bin/quectel-CM 不是 QWRT 原版"; exit 1; }
             echo "ede7e461a2acec7ddc27cdc85ffdaa73  $r/usr/bin/quectel-CM-M" | md5sum -c - || { echo "::error::rootfs 里 /usr/bin/quectel-CM-M 不是 QWRT 原版"; exit 1; }
           done
-          if [ $found -eq 0 ]; then
+          if [ "$found" -eq 0 ]; then
             echo "::error::rootfs 里没有 /usr/bin/quectel-CM-M，qmodem 会拨号失败"
             exit 1
           fi
+
+      - name: Diagnose package installation failure (serial verbose)
+        if: failure() && steps.compile.outcome == 'failure'
+        continue-on-error: true
+        timeout-minutes: 90
+        working-directory: /workdir/openwrt
+        run: |
+          echo "===== 串行诊断 package/install（V=s，不改变配置）====="
+          set +e
+          make -j1 V=s package/install 2>&1 | tee /workdir/package-install-diagnostic.log
+          DIAG_RC=${PIPESTATUS[0]}
+          set -e
+          echo "serial_package_install_rc=$DIAG_RC" | tee -a /workdir/package-install-diagnostic.log
+          # 诊断步骤不覆盖原始 compile 失败状态；完整结果由原失败步骤保持为 failure。
+          exit 0
 
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-log-${{ matrix.subtarget }}
-          path: /workdir/build.log
-          retention-days: 5
+          path: |
+            /workdir/build.log
+            /workdir/package-install-diagnostic.log
+            /workdir/openwrt/.config
+          retention-days: 7
           if-no-files-found: warn
 
       - name: SSH debug on failure
