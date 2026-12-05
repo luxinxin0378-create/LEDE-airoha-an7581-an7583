@@ -189,7 +189,7 @@ jobs:
 
           # 上游 defconfig 可能因默认选择重新启用 mbedTLS 版 libustream。
           # luci-ssl 已选择 OpenSSL 版；两个实现会争用同一个 libustream-ssl.so。
-          ./scripts/config --disable CONFIG_PACKAGE_libustream-mbedtls
+          sed -i 's/^CONFIG_PACKAGE_libustream-mbedtls=y$/# CONFIG_PACKAGE_libustream-mbedtls is not set/' .config
           if grep -q '^CONFIG_PACKAGE_libustream-mbedtls=y' .config; then
             echo "::error::libustream-mbedtls 仍被选中，拒绝进入编译阶段"
             exit 1
