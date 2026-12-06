@@ -188,17 +188,17 @@ jobs:
           make defconfig
 
           # 上游 defconfig 可能因默认选择重新启用 mbedTLS 版 libustream。
-          # luci-ssl 已选择 OpenSSL 版；两个实现会争用同一个 libustream-ssl.so。
+          # luci-ssl-openssl 使用 OpenSSL；mbedTLS 与 OpenSSL 的 libustream 会争用同一文件。
           sed -i 's/^CONFIG_PACKAGE_libustream-mbedtls=y$/# CONFIG_PACKAGE_libustream-mbedtls is not set/' .config
           if grep -q '^CONFIG_PACKAGE_libustream-mbedtls=y' .config; then
             echo "::error::libustream-mbedtls 仍被选中，拒绝进入编译阶段"
             exit 1
           fi
-          if ! grep -q '^CONFIG_PACKAGE_luci-ssl=y' .config; then
-            echo "::error::LuCI HTTPS 支持未启用"
+          if ! grep -q '^CONFIG_PACKAGE_luci-ssl-openssl=y' .config; then
+            echo "::error::LuCI OpenSSL HTTPS 支持未启用"
             exit 1
           fi
-          echo "OK   仅保留 luci-ssl 所需的 OpenSSL libustream"
+          echo "OK   仅保留 luci-ssl-openssl 所需的 OpenSSL libustream"
 
           echo "===== 生效配置校验 ====="
           grep -E "^CONFIG_TARGET_BOARD=|^CONFIG_TARGET_SUBTARGET=" .config
@@ -230,7 +230,7 @@ jobs:
             CONFIG_PACKAGE_usb-modeswitch \
             CONFIG_PACKAGE_kmod-usb-net-qmi-wwan \
             CONFIG_PACKAGE_cpufreq \
-            CONFIG_PACKAGE_luci-ssl \
+            CONFIG_PACKAGE_luci-ssl-openssl \
             CONFIG_PACKAGE_htop \
             CONFIG_PACKAGE_luci-app-airoha-npu \
             CONFIG_PACKAGE_quectel-cm \
